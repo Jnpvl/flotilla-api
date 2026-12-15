@@ -27,7 +27,8 @@ export function buildPedidoDetalle(
   return lines.join("\n");
 }
 
-export const DETALLE_MAX_LEN = 2000;
+/** Límite app; columna BD es nvarchar(max). */
+export const DETALLE_MAX_LEN = 8000;
 
 export function parsePedidoDetalle(detalle: string | null): {
   lineas: LineaPedidoComercial[];

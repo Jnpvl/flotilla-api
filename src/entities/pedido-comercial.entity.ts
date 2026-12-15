@@ -20,7 +20,7 @@ export class PedidoComercial {
   @Column({ name: "cliente_codigo", type: "nvarchar", length: 40, nullable: true })
   clienteCodigo!: string | null;
 
-  @Column({ type: "nvarchar", length: 2000, nullable: true })
+  @Column({ type: "nvarchar", length: "max", nullable: true })
   detalle!: string | null;
 
   /** Fecha del pedido (YYYY-MM-DD wall clock) */

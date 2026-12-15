@@ -12,6 +12,7 @@ import type {
 } from "../interfaces/pedido-comercial.interface.js";
 import {
   applySurtidoOntoDetalle,
+  DETALLE_MAX_LEN,
   detalleProductFingerprint,
   stripSurtidoFromDetalle,
 } from "../utils/pedido-comercial-detalle.js";
@@ -178,7 +179,7 @@ export class PedidoComercialService {
 
     const detalle =
       typeof dto.detalle === "string" && dto.detalle.trim()
-        ? dto.detalle.trim().slice(0, 2000)
+        ? dto.detalle.trim().slice(0, DETALLE_MAX_LEN)
         : null;
 
     const now = wallClockToDbDate(getClientLocalWallClock());
@@ -283,7 +284,7 @@ export class PedidoComercialService {
       } else {
         pedido.detalle =
           typeof dto.detalle === "string" && dto.detalle.trim()
-            ? dto.detalle.trim().slice(0, 2000)
+            ? dto.detalle.trim().slice(0, DETALLE_MAX_LEN)
             : null;
       }
     }
