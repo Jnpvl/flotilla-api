@@ -631,17 +631,28 @@ export class PedidoComercialService {
     return value instanceof Date ? dbDateToWallClock(value) : String(value);
   }
 
-  /** Admin marca (o desmarca) que ya hay producto para avisar al cliente. */
+  /**
+   * Admin marca (o desmarca) que ya hay producto para avisar al cliente.
+   * Si el pedido es del mismo usuario que marca (p. ej. admin que levantó el
+   * pedido), se confirma solo: no hace falta el paso del vendedor.
+   */
   async marcarBackorderDisponible(
     id: number,
     disponible: boolean,
+    actorId: number,
   ): Promise<boolean> {
     const row = await this.backorderRepo.findOne({ where: { id } });
     if (!row) return false;
-    row.disponibleAt = disponible
-      ? wallClockToDbDate(getClientLocalWallClock())
-      : null;
-    row.contactadoAt = null;
+    const now = wallClockToDbDate(getClientLocalWallClock());
+    if (!disponible) {
+      row.disponibleAt = null;
+      row.contactadoAt = null;
+    } else {
+      row.disponibleAt = now;
+      const pedido = await this.repo.findOne({ where: { id: row.pedidoId } });
+      row.contactadoAt =
+        pedido != null && pedido.vendedorId === actorId ? now : null;
+    }
     await this.backorderRepo.save(row);
     return true;
   }
@@ -796,6 +807,7 @@ export class PedidoComercialService {
       .addSelect("b.nombre", "nombre")
       .addSelect("b.cantidadNegada", "cantidadNegada")
       .addSelect("b.pedidoId", "pedidoId")
+      .addSelect("p.vendedorId", "vendedorId")
       .addSelect("p.clienteNombre", "clienteNombre")
       .addSelect("p.fechaPedido", "fechaPedido")
       .where("p.fechaPedido >= :desde", { desde })
@@ -807,6 +819,7 @@ export class PedidoComercialService {
       nombre: string;
       cantidadNegada: number | string;
       pedidoId: number;
+      vendedorId: number;
       clienteNombre: string;
       fechaPedido: string;
       disponibleAt: Date | string | null;
@@ -863,6 +876,7 @@ export class PedidoComercialService {
         disponibleAt: this.momento(r.disponibleAt),
         contactadoAt: this.momento(r.contactadoAt),
         pedidoId: Number(r.pedidoId),
+        vendedorId: Number(r.vendedorId),
         clienteNombre: r.clienteNombre,
         codigo: r.codigo,
         nombre: r.nombre,

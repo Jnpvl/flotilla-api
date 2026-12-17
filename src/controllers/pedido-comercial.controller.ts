@@ -98,9 +98,14 @@ export class PedidoComercialController {
       return;
     }
     try {
+      if (!req.auth) {
+        res.status(401).json({ message: "No autorizado" });
+        return;
+      }
       const ok = await this.service.marcarBackorderDisponible(
         id,
         req.body?.disponible !== false,
+        req.auth.sub,
       );
       if (!ok) {
         res.status(404).json({ message: "Faltante no encontrado" });

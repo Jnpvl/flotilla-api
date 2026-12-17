@@ -50,6 +50,7 @@ export interface PedidoComercialBackorderPublic {
 export interface BackorderResumenItem {
   id: number;
   pedidoId: number;
+  vendedorId: number;
   clienteNombre: string;
   codigo: string;
   nombre: string;
