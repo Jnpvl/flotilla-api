@@ -73,8 +73,8 @@ export type CatalogProductoDetalle = {
   precio: number | null;
   listaPrecio: number;
   /**
-   * Existencia actual sumando los almacenes vendibles (sin consignación) del
-   * ejercicio vigente. null si el producto no controla existencias.
+   * Existencia actual del almacén 2 (código Contpaq "2") en el ejercicio vigente.
+   * null si el producto no controla existencias.
    */
   existencia: number | null;
 };
@@ -353,7 +353,7 @@ export class CatalogoService {
             AND e.CIDEJERCICIO = ISNULL(
               (SELECT TOP 1 CIDEJERCICIO FROM dbo.admEjercicios WHERE CEJERCICIO = YEAR(GETDATE())),
               (SELECT MAX(CIDEJERCICIO) FROM dbo.admEjercicios))
-            AND LTRIM(RTRIM(al.CCODIGOALMACEN)) NOT IN ('999', '99')
+            AND LTRIM(RTRIM(al.CCODIGOALMACEN)) = '2'
         ), 0) END AS existencia
       FROM dbo.admProductos AS p
       LEFT JOIN dbo.admUnidadesMedidaPeso AS u
