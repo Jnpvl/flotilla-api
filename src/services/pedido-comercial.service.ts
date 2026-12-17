@@ -2,8 +2,12 @@ import { AppDataSource } from "../config/database.js";
 import { PedidoComercialEstatus } from "../constants/pedido-comercial-estatus.enum.js";
 import { RolUsuario } from "../constants/rol.enum.js";
 import { PedidoComercial } from "../entities/pedido-comercial.entity.js";
+import { PedidoComercialBackorder } from "../entities/pedido-comercial-backorder.entity.js";
 import type {
+  BackorderAviso,
+  BackorderResumen,
   CreatePedidoComercialDto,
+  PedidoComercialBackorderPublic,
   PedidoComercialListQuery,
   PedidoComercialListResult,
   PedidoComercialPublic,
@@ -11,9 +15,13 @@ import type {
   UpdatePedidoComercialDto,
 } from "../interfaces/pedido-comercial.interface.js";
 import {
+  type BackorderLinea,
+  aplicarExistenciaADetalle,
   applySurtidoOntoDetalle,
+  conservarBackordersAusentesDelDetalle,
   DETALLE_MAX_LEN,
   detalleProductFingerprint,
+  parsePedidoDetalle,
   stripSurtidoFromDetalle,
 } from "../utils/pedido-comercial-detalle.js";
 import { getClientLocalWallClock } from "../utils/client-time-context.js";
@@ -33,6 +41,21 @@ function isPrefacturaStatus(estatus: PedidoComercialEstatus): boolean {
   );
 }
 
+/** Estatus que apartan existencia hasta que Contpaq la descuenta al facturar. */
+const ESTATUS_APARTAN = [
+  PedidoComercialEstatus.CAPTURADO,
+  PedidoComercialEstatus.PREFACTURADO,
+  PedidoComercialEstatus.EN_FACTURACION,
+];
+
+/** Solo se recorta mientras el pedido no llega a facturación. */
+function validaExistencia(estatus: PedidoComercialEstatus): boolean {
+  return (
+    estatus === PedidoComercialEstatus.BORRADOR ||
+    estatus === PedidoComercialEstatus.CAPTURADO
+  );
+}
+
 function normalizeClienteCodigo(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().slice(0, 40);
@@ -41,6 +64,9 @@ function normalizeClienteCodigo(value: unknown): string | null {
 
 export class PedidoComercialService {
   private readonly repo = AppDataSource.getRepository(PedidoComercial);
+  private readonly backorderRepo = AppDataSource.getRepository(
+    PedidoComercialBackorder,
+  );
   private readonly catalogo = new CatalogoService();
 
   /** Usa el código enviado o lo resuelve en Contpaq por nombre exacto. */
@@ -133,8 +159,9 @@ export class PedidoComercialService {
     const enriched = await Promise.all(
       items.map((p) => this.backfillClienteCodigo(p)),
     );
+    const backorders = await this.loadBackorders(enriched.map((p) => p.id));
     return {
-      items: enriched.map((p) => this.toPublic(p)),
+      items: enriched.map((p) => this.toPublic(p, backorders.get(p.id) ?? [])),
       total,
       page,
       pageSize,
@@ -148,7 +175,11 @@ export class PedidoComercialService {
       relations: { vendedor: true },
     });
     if (!pedido) return null;
-    return this.toPublic(await this.backfillClienteCodigo(pedido));
+    const backorders = await this.loadBackorders([pedido.id]);
+    return this.toPublic(
+      await this.backfillClienteCodigo(pedido),
+      backorders.get(pedido.id) ?? [],
+    );
   }
 
   async create(dto: CreatePedidoComercialDto): Promise<PedidoComercialPublic> {
@@ -177,10 +208,26 @@ export class PedidoComercialService {
       estatus = dto.estatus;
     }
 
-    const detalle =
+    let detalle =
       typeof dto.detalle === "string" && dto.detalle.trim()
         ? dto.detalle.trim().slice(0, DETALLE_MAX_LEN)
         : null;
+
+    let backorders: BackorderLinea[] | null = null;
+    if (detalle && validaExistencia(estatus)) {
+      const validado = await this.validarExistencias(
+        detalle,
+        null,
+        new Map(),
+        null,
+      );
+      if (validado) {
+        detalle = validado.detalle.trim()
+          ? validado.detalle.slice(0, DETALLE_MAX_LEN)
+          : null;
+        backorders = validado.backorders;
+      }
+    }
 
     const now = wallClockToDbDate(getClientLocalWallClock());
     const clienteCodigo = await this.resolveClienteCodigo(
@@ -205,11 +252,13 @@ export class PedidoComercialService {
     this.applyStatusTimestamps(pedido, estatus, now);
 
     const saved = await this.repo.save(pedido);
+    if (backorders) await this.replaceBackorders(saved.id, backorders, now);
     const full = await this.repo.findOne({
       where: { id: saved.id },
       relations: { vendedor: true },
     });
-    return this.toPublic(full ?? saved);
+    const guardados = await this.loadBackorders([saved.id]);
+    return this.toPublic(full ?? saved, guardados.get(saved.id) ?? []);
   }
 
   async update(
@@ -229,8 +278,10 @@ export class PedidoComercialService {
         { status: 400 },
       );
     }
+    await this.assertNoSoloBackorder(pedido);
 
     const actorRol = ctx.actorRol;
+    let backordersNuevos: BackorderLinea[] | null = null;
     const wasPrefactura = isPrefacturaStatus(pedido.estatus);
     const prevDetalle = pedido.detalle;
 
@@ -282,10 +333,43 @@ export class PedidoComercialService {
         // El pedido del vendedor manda: solo se aplica surtido
         pedido.detalle = applySurtidoOntoDetalle(prevDetalle, dto.detalle);
       } else {
-        pedido.detalle =
+        let nuevo =
           typeof dto.detalle === "string" && dto.detalle.trim()
             ? dto.detalle.trim().slice(0, DETALLE_MAX_LEN)
             : null;
+        const estatusResultante = dto.estatus ?? pedido.estatus;
+        if (nuevo && validaExistencia(estatusResultante)) {
+          const prev = await this.loadBackorders([pedido.id]);
+          const prevList = prev.get(pedido.id) ?? [];
+          const prevNegadas = new Map(
+            prevList.map((b) => [b.codigo.toLowerCase(), b.cantidadNegada]),
+          );
+          const validado = await this.validarExistencias(
+            nuevo,
+            prevDetalle,
+            prevNegadas,
+            pedido.id,
+          );
+          if (validado) {
+            nuevo = validado.detalle.trim()
+              ? validado.detalle.slice(0, DETALLE_MAX_LEN)
+              : null;
+            backordersNuevos = conservarBackordersAusentesDelDetalle(
+              validado.backorders,
+              prevList,
+              nuevo,
+            );
+          }
+        } else if (!nuevo && validaExistencia(estatusResultante)) {
+          // Detalle vacío (p. ej. todo quedó en backorder): no borrar negados.
+          const prev = await this.loadBackorders([pedido.id]);
+          backordersNuevos = conservarBackordersAusentesDelDetalle(
+            [],
+            prev.get(pedido.id) ?? [],
+            null,
+          );
+        }
+        pedido.detalle = nuevo;
       }
     }
 
@@ -369,7 +453,25 @@ export class PedidoComercialService {
 
     pedido.updatedAt = now;
     const saved = await this.repo.save(pedido);
-    return this.toPublic(saved);
+    if (backordersNuevos) {
+      await this.replaceBackorders(saved.id, backordersNuevos, now);
+    }
+    const guardados = await this.loadBackorders([saved.id]);
+    return this.toPublic(saved, guardados.get(saved.id) ?? []);
+  }
+
+
+  /** Pedido sin líneas y con backorder: se conserva como historial, sin editar ni borrar. */
+  private async assertNoSoloBackorder(pedido: PedidoComercial): Promise<void> {
+    if (parsePedidoDetalle(pedido.detalle).lineas.length > 0) return;
+    const map = await this.loadBackorders([pedido.id]);
+    if ((map.get(pedido.id) ?? []).length === 0) return;
+    throw Object.assign(
+      new Error(
+        "Este pedido quedó solo en backorder y no se puede modificar ni eliminar",
+      ),
+      { status: 400 },
+    );
   }
 
   async remove(id: number): Promise<boolean> {
@@ -381,6 +483,7 @@ export class PedidoComercialService {
         { status: 400 },
       );
     }
+    await this.assertNoSoloBackorder(pedido);
     const result = await this.repo.delete(id);
     return (result.affected ?? 0) > 0;
   }
@@ -417,8 +520,380 @@ export class PedidoComercialService {
     }
   }
 
-  private toPublic(pedido: PedidoComercial): PedidoComercialPublic {
+  /**
+   * Recorta el detalle a la existencia (almacén 2 de Contpaq). Si Contpaq no
+   * responde no se bloquea el guardado: devuelve null y el pedido queda como llegó.
+   */
+  private async validarExistencias(
+    detalle: string,
+    prevDetalle: string | null,
+    prevNegadas: ReadonlyMap<string, number>,
+    pedidoId: number | null,
+  ): Promise<{ detalle: string; backorders: BackorderLinea[] } | null> {
+    const codigos = parsePedidoDetalle(detalle).lineas.map((l) => l.codigo);
+    if (codigos.length === 0) return null;
+    try {
+      const raw = await this.catalogo.getExistencias(codigos);
+      const apartado = await this.cantidadesApartadas(pedidoId);
+      const existencias = new Map<string, number | null>();
+      for (const [codigo, existencia] of raw) {
+        const key = codigo.toLowerCase();
+        existencias.set(
+          key,
+          existencia == null ? null : existencia - (apartado.get(key) ?? 0),
+        );
+      }
+      return aplicarExistenciaADetalle(
+        detalle,
+        prevDetalle,
+        prevNegadas,
+        existencias,
+      );
+    } catch (error) {
+      console.error(
+        "No se pudo validar existencias en Contpaq; se guarda sin recortar:",
+        error,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Piezas ya comprometidas en otros pedidos (capturado en adelante, sin facturar).
+   * Con surtido capturado cuenta lo surtido; si no, lo pedido.
+   */
+  private async cantidadesApartadas(
+    excluirPedidoId: number | null,
+  ): Promise<Map<string, number>> {
+    const qb = this.repo
+      .createQueryBuilder("p")
+      .select(["p.id", "p.detalle"])
+      .where("p.estatus IN (:...estatus)", { estatus: ESTATUS_APARTAN });
+    if (excluirPedidoId != null) {
+      qb.andWhere("p.id <> :excluir", { excluir: excluirPedidoId });
+    }
+    const apartado = new Map<string, number>();
+    for (const row of await qb.getMany()) {
+      for (const l of parsePedidoDetalle(row.detalle).lineas) {
+        const key = l.codigo.toLowerCase();
+        apartado.set(
+          key,
+          (apartado.get(key) ?? 0) + (l.cantidadSurtida ?? l.cantidad),
+        );
+      }
+    }
+    return apartado;
+  }
+
+  private async replaceBackorders(
+    pedidoId: number,
+    items: BackorderLinea[],
+    now: Date,
+  ): Promise<void> {
+    await AppDataSource.transaction(async (manager) => {
+      const previos = await manager.find(PedidoComercialBackorder, {
+        where: { pedidoId },
+      });
+      const clave = (codigo: string) => codigo.trim().toLowerCase();
+      const porCodigo = new Map(previos.map((p) => [clave(p.codigo), p]));
+      const vigentes = new Set(items.map((b) => clave(b.codigo)));
+
+      const obsoletos = previos.filter((p) => !vigentes.has(clave(p.codigo)));
+      if (obsoletos.length > 0) {
+        await manager.remove(PedidoComercialBackorder, obsoletos);
+      }
+
+      for (const b of items) {
+        const existente = porCodigo.get(clave(b.codigo));
+        const mismaCantidad = existente?.cantidadNegada === b.cantidadNegada;
+        const row =
+          existente ?? manager.create(PedidoComercialBackorder, { pedidoId });
+        row.codigo = b.codigo.slice(0, 40);
+        row.nombre = b.nombre.slice(0, 300);
+        row.cantidadSolicitada = b.cantidadSolicitada;
+        row.cantidadNegada = b.cantidadNegada;
+        row.existencia = b.existencia;
+        if (!existente) row.createdAt = now;
+        if (!mismaCantidad) {
+          row.disponibleAt = null;
+          row.contactadoAt = null;
+        } else {
+          row.disponibleAt ??= null;
+          row.contactadoAt ??= null;
+        }
+        await manager.save(PedidoComercialBackorder, row);
+      }
+    });
+  }
+
+  private momento(value: Date | string | null | undefined): string | null {
+    if (!value) return null;
+    return value instanceof Date ? dbDateToWallClock(value) : String(value);
+  }
+
+  /**
+   * Admin marca (o desmarca) que ya hay producto para avisar al cliente.
+   * Si el pedido es del mismo usuario que marca (p. ej. admin que levantó el
+   * pedido), se confirma solo: no hace falta el paso del vendedor.
+   */
+  async marcarBackorderDisponible(
+    id: number,
+    disponible: boolean,
+    actorId: number,
+  ): Promise<boolean> {
+    const row = await this.backorderRepo.findOne({ where: { id } });
+    if (!row) return false;
+    const now = wallClockToDbDate(getClientLocalWallClock());
+    if (!disponible) {
+      row.disponibleAt = null;
+      row.contactadoAt = null;
+    } else {
+      row.disponibleAt = now;
+      const pedido = await this.repo.findOne({ where: { id: row.pedidoId } });
+      row.contactadoAt =
+        pedido != null && pedido.vendedorId === actorId ? now : null;
+    }
+    await this.backorderRepo.save(row);
+    return true;
+  }
+
+  /** El vendedor (dueño del pedido) o el admin confirman que ya contactaron al cliente. */
+  async marcarBackorderContactado(
+    id: number,
+    actor: { id: number; rol: string },
+  ): Promise<boolean> {
+    const row = await this.backorderRepo.findOne({ where: { id } });
+    if (!row) return false;
+    const pedido = await this.repo.findOne({ where: { id: row.pedidoId } });
+    if (!pedido) return false;
+    if (actor.rol !== RolUsuario.ADMIN && pedido.vendedorId !== actor.id) {
+      throw Object.assign(new Error("No puedes modificar este aviso"), {
+        status: 403,
+      });
+    }
+    if (!row.disponibleAt) {
+      throw Object.assign(new Error("Este faltante aún no está marcado como disponible"), {
+        status: 400,
+      });
+    }
+    row.contactadoAt = wallClockToDbDate(getClientLocalWallClock());
+    await this.backorderRepo.save(row);
+    return true;
+  }
+
+  /** Faltantes que el admin ya marcó como disponibles y aún no se avisan al cliente. */
+  async avisosBackorder(actor: {
+    id: number;
+    rol: string;
+  }): Promise<BackorderAviso[]> {
+    const qb = this.backorderRepo
+      .createQueryBuilder("b")
+      .innerJoin(PedidoComercial, "p", "p.id = b.pedidoId")
+      .select("b.id", "id")
+      .addSelect("b.pedidoId", "pedidoId")
+      .addSelect("p.clienteNombre", "clienteNombre")
+      .addSelect("b.codigo", "codigo")
+      .addSelect("b.nombre", "nombre")
+      .addSelect("b.cantidadNegada", "cantidadNegada")
+      .addSelect("b.disponibleAt", "disponibleAt")
+      .where("b.disponibleAt IS NOT NULL")
+      .andWhere("b.contactadoAt IS NULL")
+      .orderBy("b.disponibleAt", "DESC");
+    if (actor.rol !== RolUsuario.ADMIN) {
+      qb.andWhere("p.vendedorId = :vid", { vid: actor.id });
+    }
+    const rows = (await qb.getRawMany()) as {
+      id: number;
+      pedidoId: number;
+      clienteNombre: string;
+      codigo: string;
+      nombre: string;
+      cantidadNegada: number | string;
+      disponibleAt: Date | string;
+    }[];
+    return rows.map((r) => ({
+      id: Number(r.id),
+      pedidoId: Number(r.pedidoId),
+      clienteNombre: r.clienteNombre,
+      codigo: r.codigo,
+      nombre: r.nombre,
+      cantidadNegada: Number(r.cantidadNegada),
+      disponibleAt: this.momento(r.disponibleAt) ?? "",
+    }));
+  }
+
+  private async loadBackorders(
+    pedidoIds: number[],
+  ): Promise<Map<number, PedidoComercialBackorderPublic[]>> {
+    const result = new Map<number, PedidoComercialBackorderPublic[]>();
+    if (pedidoIds.length === 0) return result;
+    const rows = await this.backorderRepo
+      .createQueryBuilder("b")
+      .where("b.pedidoId IN (:...ids)", { ids: pedidoIds })
+      .orderBy("b.id", "ASC")
+      .getMany();
+    for (const row of rows) {
+      const list = result.get(row.pedidoId) ?? [];
+      list.push({
+        codigo: row.codigo,
+        nombre: row.nombre,
+        cantidadSolicitada: row.cantidadSolicitada,
+        cantidadNegada: row.cantidadNegada,
+        existencia: row.existencia,
+      });
+      result.set(row.pedidoId, list);
+    }
+    return result;
+  }
+
+  /**
+   * Existencia Contpaq (almacén 2) menos lo apartado en pedidos capturados/prefacturados.
+   * Si se edita un pedido, pásalo en excluirPedidoId para no restarse a sí mismo.
+   */
+  async existenciasDisponibles(
+    codigosRaw: unknown,
+    excluirPedidoIdRaw: unknown = null,
+  ): Promise<
+    { codigo: string; existencia: number | null; apartado: number; disponible: number | null }[]
+  > {
+    const codigos = (
+      Array.isArray(codigosRaw)
+        ? codigosRaw
+        : typeof codigosRaw === "string"
+          ? codigosRaw.split(",")
+          : []
+    )
+      .map((c) => String(c).trim())
+      .filter(Boolean);
+    if (codigos.length === 0) return [];
+    const excluir =
+      Number.isInteger(Number(excluirPedidoIdRaw)) && Number(excluirPedidoIdRaw) > 0
+        ? Number(excluirPedidoIdRaw)
+        : null;
+    const raw = await this.catalogo.getExistencias(codigos);
+    const apartado = await this.cantidadesApartadas(excluir);
+    return [...new Set(codigos)].map((codigo) => {
+      const key = codigo.toLowerCase();
+      const matched = [...raw.entries()].find(
+        ([c]) => c.trim().toLowerCase() === key,
+      );
+      const existencia = matched ? matched[1] : null;
+      const apt = apartado.get(key) ?? 0;
+      return {
+        codigo: matched?.[0]?.trim() ?? codigo,
+        existencia,
+        apartado: apt,
+        disponible:
+          existencia == null ? null : Math.max(0, Math.floor(existencia) - apt),
+      };
+    });
+  }
+
+  /** Productos negados por falta de existencia, sumados entre pedidos de los últimos `dias`. */
+  async resumenBackorders(diasRaw: unknown): Promise<BackorderResumen> {
+    const dias = Math.min(365, Math.max(1, Math.floor(Number(diasRaw)) || 30));
+    const hoy = getClientLocalWallClock().slice(0, 10);
+    const limite = new Date(`${hoy}T00:00:00Z`);
+    limite.setUTCDate(limite.getUTCDate() - dias);
+    const desde = limite.toISOString().slice(0, 10);
+
+    const rows = (await this.backorderRepo
+      .createQueryBuilder("b")
+      .innerJoin(PedidoComercial, "p", "p.id = b.pedidoId")
+      .select("b.id", "id")
+      .addSelect("b.disponibleAt", "disponibleAt")
+      .addSelect("b.contactadoAt", "contactadoAt")
+      .addSelect("b.codigo", "codigo")
+      .addSelect("b.nombre", "nombre")
+      .addSelect("b.cantidadNegada", "cantidadNegada")
+      .addSelect("b.pedidoId", "pedidoId")
+      .addSelect("p.vendedorId", "vendedorId")
+      .addSelect("p.clienteNombre", "clienteNombre")
+      .addSelect("p.fechaPedido", "fechaPedido")
+      .where("p.fechaPedido >= :desde", { desde })
+      .orderBy("p.fechaPedido", "DESC")
+      .addOrderBy("b.id", "DESC")
+      .getRawMany()) as {
+      id: number;
+      codigo: string;
+      nombre: string;
+      cantidadNegada: number | string;
+      pedidoId: number;
+      vendedorId: number;
+      clienteNombre: string;
+      fechaPedido: string;
+      disponibleAt: Date | string | null;
+      contactadoAt: Date | string | null;
+    }[];
+
+    let existencias = new Map<string, number | null>();
+    let apartado = new Map<string, number>();
+    try {
+      existencias = await this.catalogo.getExistencias(rows.map((r) => r.codigo));
+      apartado = await this.cantidadesApartadas(null);
+    } catch (error) {
+      console.error("No se pudo consultar existencias para el resumen:", error);
+    }
+
+    const disponiblePorCodigo = new Map<string, number | null>();
+    for (const [codigo, existencia] of existencias) {
+      disponiblePorCodigo.set(
+        codigo.trim().toLowerCase(),
+        existencia == null
+          ? null
+          : Math.max(
+              0,
+              Math.floor(existencia) - (apartado.get(codigo.trim().toLowerCase()) ?? 0),
+            ),
+      );
+    }
+
+    // Reparte lo disponible entre los faltantes pendientes, del más antiguo al más nuevo.
+    const restante = new Map(disponiblePorCodigo);
+    const alcanza = new Set<number>();
+    const pendientes = rows
+      .filter((r) => !r.contactadoAt)
+      .sort(
+        (x, y) =>
+          String(x.fechaPedido).localeCompare(String(y.fechaPedido)) ||
+          Number(x.id) - Number(y.id),
+      );
+    for (const r of pendientes) {
+      const key = r.codigo.trim().toLowerCase();
+      const libre = restante.get(key);
+      const negada = Number(r.cantidadNegada);
+      if (libre != null && libre >= negada) {
+        alcanza.add(Number(r.id));
+        restante.set(key, libre - negada);
+      }
+    }
+
     return {
+      dias,
+      desde,
+      items: rows.map((r) => ({
+        id: Number(r.id),
+        disponibleAt: this.momento(r.disponibleAt),
+        contactadoAt: this.momento(r.contactadoAt),
+        pedidoId: Number(r.pedidoId),
+        vendedorId: Number(r.vendedorId),
+        clienteNombre: r.clienteNombre,
+        codigo: r.codigo,
+        nombre: r.nombre,
+        cantidadNegada: Number(r.cantidadNegada),
+        fechaPedido: r.fechaPedido,
+        existenciaActual: disponiblePorCodigo.get(r.codigo.trim().toLowerCase()) ?? null,
+        alcanza: alcanza.has(Number(r.id)),
+      })),
+    };
+  }
+
+  private toPublic(
+    pedido: PedidoComercial,
+    backorders: PedidoComercialBackorderPublic[] = [],
+  ): PedidoComercialPublic {
+    return {
+      backorders,
       id: pedido.id,
       clienteNombre: pedido.clienteNombre,
       clienteCodigo: pedido.clienteCodigo?.trim() || null,

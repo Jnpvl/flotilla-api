@@ -38,6 +38,49 @@ export interface PedidoComercialListQuery {
   excludeBorrador?: boolean;
 }
 
+export interface PedidoComercialBackorderPublic {
+  codigo: string;
+  nombre: string;
+  cantidadSolicitada: number;
+  cantidadNegada: number;
+  /** Existencia que había al guardar el pedido. */
+  existencia: number;
+}
+
+export interface BackorderResumenItem {
+  id: number;
+  pedidoId: number;
+  vendedorId: number;
+  clienteNombre: string;
+  codigo: string;
+  nombre: string;
+  cantidadNegada: number;
+  fechaPedido: string;
+  /** Disponible hoy (Contpaq almacén 2 menos lo apartado en pedidos); null si no controla existencias. */
+  existenciaActual: number | null;
+  /** Ya hay suficiente disponible para cubrir lo negado (repartido por antigüedad). */
+  alcanza: boolean;
+  /** Wall clock "YYYY-MM-DDTHH:mm:ss" en que el admin marcó producto disponible. */
+  disponibleAt: string | null;
+  contactadoAt: string | null;
+}
+
+export interface BackorderAviso {
+  id: number;
+  pedidoId: number;
+  clienteNombre: string;
+  codigo: string;
+  nombre: string;
+  cantidadNegada: number;
+  disponibleAt: string;
+}
+
+export interface BackorderResumen {
+  dias: number;
+  desde: string;
+  items: BackorderResumenItem[];
+}
+
 export interface PedidoComercialPublic {
   id: number;
   clienteNombre: string;
@@ -54,6 +97,8 @@ export interface PedidoComercialPublic {
   facturadoAt: string | null;
   requiereRevision: boolean;
   modificadoEnPrefacturaAt: string | null;
+  /** Productos que se pidieron de más respecto a la existencia al guardar. */
+  backorders: PedidoComercialBackorderPublic[];
 }
 
 export interface PedidoComercialListResult {

@@ -158,6 +158,14 @@ export class RutaService {
       rutasHoy.filter((r) => r.estatus === RutaEstatus.EN_RUTA).map((r) => r.choferId),
     ).size;
 
+    const pendientes = pedidos
+      .filter(
+        (p) =>
+          p.estatus === PedidoEstatus.LISTO_PARA_ENTREGAR ||
+          p.estatus === PedidoEstatus.CARGADO,
+      )
+      .sort((a, b) => b.id - a.id);
+
     return {
       rutasTotales: rutas.length,
       rutasHoy: rutasHoy.length,
@@ -165,11 +173,13 @@ export class RutaService {
       kmTotales: round2(kmTotales),
       kmHoy: round2(kmHoy),
       promedioMinutosRuta,
-      pedidosPendientes: pedidos.filter(
-        (p) =>
-          p.estatus === PedidoEstatus.LISTO_PARA_ENTREGAR ||
-          p.estatus === PedidoEstatus.CARGADO,
-      ).length,
+      pedidosPendientes: pendientes.length,
+      pedidosPendientesDetalle: pendientes.map((p) => ({
+        id: p.id,
+        clienteNombre: p.clienteNombre?.trim() || null,
+        lugarEntrega: p.lugarEntrega,
+        estatus: p.estatus,
+      })),
       pedidosEnRuta: pedidos.filter((p) => p.estatus === PedidoEstatus.EN_RUTA)
         .length,
       pedidosEntregadosHoy,

@@ -52,6 +52,109 @@ export class CatalogoController {
     }
   };
 
+  /**
+   * Vendedor: agente Contpaq vinculado (obligatorio). Otros roles: sin filtro.
+   * Devuelve `false` si ya respondió 400.
+   */
+  private async resolveAgenteFilter(
+    req: AuthedRequest,
+    res: Response,
+  ): Promise<number | undefined | false> {
+    if (req.auth?.rol !== RolUsuario.VENDEDOR) return undefined;
+    const usuario = await this.usuarioRepo.findOne({
+      where: { id: req.auth.sub },
+    });
+    const linked = usuario?.agenteContpaqId ?? null;
+    if (!linked || linked <= 0) {
+      res.status(400).json({
+        message:
+          "Tu usuario vendedor no tiene agente Contpaq vinculado. Pide a un admin que lo configure.",
+      });
+      return false;
+    }
+    return linked;
+  }
+
+  getCliente = async (req: AuthedRequest, res: Response): Promise<void> => {
+    const codigo = String(req.params.codigo ?? "").trim();
+    if (!codigo) {
+      res.status(400).json({ message: "Código de cliente inválido" });
+      return;
+    }
+
+    try {
+      const agenteId = await this.resolveAgenteFilter(req, res);
+      if (agenteId === false) return;
+
+      const cliente = await this.service.getClienteDetalle(codigo, agenteId);
+      if (!cliente) {
+        res.status(404).json({ message: "Cliente no encontrado" });
+        return;
+      }
+      res.status(200).json(cliente);
+    } catch (error) {
+      const err = error as HttpError;
+      console.error("Error obteniendo cliente:", error);
+      res.status(err.status ?? 500).json({
+        message: err.status === 503 ? err.message : "Error interno del servidor",
+      });
+    }
+  };
+
+  /**
+   * Precio según la lista del cliente (`clienteCodigo`) o la indicada en
+   * `lista` (1–10); por omisión, lista 1.
+   */
+  getProducto = async (req: AuthedRequest, res: Response): Promise<void> => {
+    const codigo = String(req.params.codigo ?? "").trim();
+    if (!codigo) {
+      res.status(400).json({ message: "Código de producto inválido" });
+      return;
+    }
+
+    try {
+      let lista = 1;
+      const clienteCodigo =
+        typeof req.query.clienteCodigo === "string"
+          ? req.query.clienteCodigo.trim()
+          : "";
+
+      if (clienteCodigo) {
+        const agenteId = await this.resolveAgenteFilter(req, res);
+        if (agenteId === false) return;
+        const cliente = await this.service.getClienteDetalle(
+          clienteCodigo,
+          agenteId,
+        );
+        if (!cliente) {
+          res.status(404).json({ message: "Cliente no encontrado" });
+          return;
+        }
+        lista = cliente.listaPrecio;
+      } else if (req.query.lista !== undefined) {
+        const listaRaw = Number(req.query.lista);
+        if (!Number.isInteger(listaRaw) || listaRaw < 1 || listaRaw > 10) {
+          res.status(400).json({ message: "lista debe ser un entero de 1 a 10" });
+          return;
+        }
+        lista = listaRaw;
+      }
+
+      const producto = await this.service.getProductoDetalle(codigo, lista);
+      if (!producto) {
+        res.status(404).json({ message: "Producto no encontrado" });
+        return;
+      }
+      res.status(200).json(producto);
+    } catch (error) {
+      const err = error as HttpError;
+      console.error("Error obteniendo producto:", error);
+      res.status(err.status ?? 500).json({
+        message: err.status === 503 ? err.message : "Error interno del servidor",
+      });
+    }
+  };
+
   searchProductos = async (req: AuthedRequest, res: Response): Promise<void> => {
     try {
       const q = typeof req.query.q === "string" ? req.query.q : "";
