@@ -746,10 +746,45 @@ export class PedidoComercialService {
     }[];
 
     let existencias = new Map<string, number | null>();
+    let apartado = new Map<string, number>();
     try {
       existencias = await this.catalogo.getExistencias(rows.map((r) => r.codigo));
+      apartado = await this.cantidadesApartadas(null);
     } catch (error) {
       console.error("No se pudo consultar existencias para el resumen:", error);
+    }
+
+    const disponiblePorCodigo = new Map<string, number | null>();
+    for (const [codigo, existencia] of existencias) {
+      disponiblePorCodigo.set(
+        codigo.trim().toLowerCase(),
+        existencia == null
+          ? null
+          : Math.max(
+              0,
+              Math.floor(existencia) - (apartado.get(codigo.trim().toLowerCase()) ?? 0),
+            ),
+      );
+    }
+
+    // Reparte lo disponible entre los faltantes pendientes, del más antiguo al más nuevo.
+    const restante = new Map(disponiblePorCodigo);
+    const alcanza = new Set<number>();
+    const pendientes = rows
+      .filter((r) => !r.contactadoAt)
+      .sort(
+        (x, y) =>
+          String(x.fechaPedido).localeCompare(String(y.fechaPedido)) ||
+          Number(x.id) - Number(y.id),
+      );
+    for (const r of pendientes) {
+      const key = r.codigo.trim().toLowerCase();
+      const libre = restante.get(key);
+      const negada = Number(r.cantidadNegada);
+      if (libre != null && libre >= negada) {
+        alcanza.add(Number(r.id));
+        restante.set(key, libre - negada);
+      }
     }
 
     return {
@@ -765,7 +800,8 @@ export class PedidoComercialService {
         nombre: r.nombre,
         cantidadNegada: Number(r.cantidadNegada),
         fechaPedido: r.fechaPedido,
-        existenciaActual: existencias.get(r.codigo.trim()) ?? null,
+        existenciaActual: disponiblePorCodigo.get(r.codigo.trim().toLowerCase()) ?? null,
+        alcanza: alcanza.has(Number(r.id)),
       })),
     };
   }

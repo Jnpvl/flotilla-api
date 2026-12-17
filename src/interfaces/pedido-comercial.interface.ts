@@ -55,8 +55,10 @@ export interface BackorderResumenItem {
   nombre: string;
   cantidadNegada: number;
   fechaPedido: string;
-  /** Existencia actual en Contpaq; null si no se pudo consultar o no controla existencias. */
+  /** Disponible hoy (Contpaq almacén 2 menos lo apartado en pedidos); null si no controla existencias. */
   existenciaActual: number | null;
+  /** Ya hay suficiente disponible para cubrir lo negado (repartido por antigüedad). */
+  alcanza: boolean;
   /** Wall clock "YYYY-MM-DDTHH:mm:ss" en que el admin marcó producto disponible. */
   disponibleAt: string | null;
   contactadoAt: string | null;
