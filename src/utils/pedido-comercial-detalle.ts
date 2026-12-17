@@ -137,6 +137,37 @@ export type BackorderLinea = {
 };
 
 /**
+ * Conserva backorders de productos que ya no están en el detalle (se negaron
+ * por completo y salieron de las líneas). Sin esto, un re-guardado los borra.
+ */
+export function conservarBackordersAusentesDelDetalle(
+  calculados: BackorderLinea[],
+  previos: ReadonlyArray<BackorderLinea>,
+  detalle: string | null,
+): BackorderLinea[] {
+  const enDetalle = new Set(
+    parsePedidoDetalle(detalle).lineas.map((l) =>
+      l.codigo.trim().toLowerCase(),
+    ),
+  );
+  const merged = new Map(
+    calculados.map((b) => [b.codigo.trim().toLowerCase(), b]),
+  );
+  for (const prev of previos) {
+    const key = prev.codigo.trim().toLowerCase();
+    if (enDetalle.has(key) || merged.has(key)) continue;
+    merged.set(key, {
+      codigo: prev.codigo,
+      nombre: prev.nombre,
+      cantidadSolicitada: prev.cantidadSolicitada,
+      cantidadNegada: prev.cantidadNegada,
+      existencia: prev.existencia,
+    });
+  }
+  return [...merged.values()];
+}
+
+/**
  * Recorta cada producto a la existencia disponible y devuelve lo negado.
  *
  * - `existencias`: código (minúsculas) → existencia; null o ausente = sin límite.

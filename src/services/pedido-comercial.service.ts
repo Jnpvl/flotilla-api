@@ -18,6 +18,7 @@ import {
   type BackorderLinea,
   aplicarExistenciaADetalle,
   applySurtidoOntoDetalle,
+  conservarBackordersAusentesDelDetalle,
   DETALLE_MAX_LEN,
   detalleProductFingerprint,
   parsePedidoDetalle,
@@ -338,11 +339,9 @@ export class PedidoComercialService {
         const estatusResultante = dto.estatus ?? pedido.estatus;
         if (nuevo && validaExistencia(estatusResultante)) {
           const prev = await this.loadBackorders([pedido.id]);
+          const prevList = prev.get(pedido.id) ?? [];
           const prevNegadas = new Map(
-            (prev.get(pedido.id) ?? []).map((b) => [
-              b.codigo.toLowerCase(),
-              b.cantidadNegada,
-            ]),
+            prevList.map((b) => [b.codigo.toLowerCase(), b.cantidadNegada]),
           );
           const validado = await this.validarExistencias(
             nuevo,
@@ -354,10 +353,20 @@ export class PedidoComercialService {
             nuevo = validado.detalle.trim()
               ? validado.detalle.slice(0, DETALLE_MAX_LEN)
               : null;
-            backordersNuevos = validado.backorders;
+            backordersNuevos = conservarBackordersAusentesDelDetalle(
+              validado.backorders,
+              prevList,
+              nuevo,
+            );
           }
         } else if (!nuevo && validaExistencia(estatusResultante)) {
-          backordersNuevos = [];
+          // Detalle vacío (p. ej. todo quedó en backorder): no borrar negados.
+          const prev = await this.loadBackorders([pedido.id]);
+          backordersNuevos = conservarBackordersAusentesDelDetalle(
+            [],
+            prev.get(pedido.id) ?? [],
+            null,
+          );
         }
         pedido.detalle = nuevo;
       }
