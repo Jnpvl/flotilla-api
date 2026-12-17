@@ -36,7 +36,7 @@ export class CotizacionLinea {
   @Column({ type: "decimal", precision: 18, scale: 2, transformer: numericTransformer })
   cantidad!: number;
 
-  /** Texto libre cuando no hay existencia (p. ej. "3 semanas"); vacío = entrega inmediata. */
+  /** Texto libre cuando no hay existencia (p. ej. "3 semanas"); vacío = aplica el tiempo de entrega de la cotización. */
   @Column({ name: "tiempo_entrega", type: "nvarchar", length: 120, default: "" })
   tiempoEntrega!: string;
 
