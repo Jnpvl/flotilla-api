@@ -89,6 +89,13 @@ export interface RutaListResult {
   totalPages: number;
 }
 
+export interface DashboardPedidoPendiente {
+  id: number;
+  clienteNombre: string | null;
+  lugarEntrega: string;
+  estatus: string;
+}
+
 export interface DashboardStats {
   rutasTotales: number;
   rutasHoy: number;
@@ -97,6 +104,8 @@ export interface DashboardStats {
   kmHoy: number;
   promedioMinutosRuta: number | null;
   pedidosPendientes: number;
+  /** Detalle de pedidos listos/cargados (pendientes por entregar). */
+  pedidosPendientesDetalle: DashboardPedidoPendiente[];
   pedidosEnRuta: number;
   pedidosEntregadosHoy: number;
   choferesActivosHoy: number;
