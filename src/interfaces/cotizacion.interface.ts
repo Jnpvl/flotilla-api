@@ -14,6 +14,8 @@ export interface CotizacionLineaDto {
   descripcion: string;
   unidad?: string;
   cantidad: number;
+  /** Solo si no hay existencia suficiente (texto libre). */
+  tiempoEntrega?: string;
   precioUnitario: number;
   tasaIva: number;
 }
@@ -52,6 +54,7 @@ export interface CotizacionLineaPublic {
   descripcion: string;
   unidad: string;
   cantidad: number;
+  tiempoEntrega: string;
   precioUnitario: number;
   tasaIva: TasaIvaCotizacion;
 }

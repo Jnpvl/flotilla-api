@@ -72,6 +72,11 @@ export type CatalogProductoDetalle = {
    */
   precio: number | null;
   listaPrecio: number;
+  /**
+   * Existencia actual sumando los almacenes vendibles (sin consignación) del
+   * ejercicio vigente. null si el producto no controla existencias.
+   */
+  existencia: number | null;
 };
 
 function clampLimit(limit: number): number {
@@ -329,7 +334,27 @@ export class CatalogoService {
           WHEN 4 THEN p.CPRECIO4 WHEN 5 THEN p.CPRECIO5 WHEN 6 THEN p.CPRECIO6
           WHEN 7 THEN p.CPRECIO7 WHEN 8 THEN p.CPRECIO8 WHEN 9 THEN p.CPRECIO9
           ELSE p.CPRECIO10
-        END AS precio
+        END AS precio,
+        CASE WHEN (p.CCONTROLEXISTENCIA & 1) = 1 THEN ISNULL((
+          SELECT SUM(
+            e.CENTRADASINICIALES - e.CSALIDASINICIALES
+            + e.CENTRADASPERIODO1 + e.CENTRADASPERIODO2 + e.CENTRADASPERIODO3
+            + e.CENTRADASPERIODO4 + e.CENTRADASPERIODO5 + e.CENTRADASPERIODO6
+            + e.CENTRADASPERIODO7 + e.CENTRADASPERIODO8 + e.CENTRADASPERIODO9
+            + e.CENTRADASPERIODO10 + e.CENTRADASPERIODO11 + e.CENTRADASPERIODO12
+            - e.CSALIDASPERIODO1 - e.CSALIDASPERIODO2 - e.CSALIDASPERIODO3
+            - e.CSALIDASPERIODO4 - e.CSALIDASPERIODO5 - e.CSALIDASPERIODO6
+            - e.CSALIDASPERIODO7 - e.CSALIDASPERIODO8 - e.CSALIDASPERIODO9
+            - e.CSALIDASPERIODO10 - e.CSALIDASPERIODO11 - e.CSALIDASPERIODO12)
+          FROM dbo.admExistenciaCosto AS e
+          INNER JOIN dbo.admAlmacenes AS al ON al.CIDALMACEN = e.CIDALMACEN
+          WHERE e.CIDPRODUCTO = p.CIDPRODUCTO
+            AND e.CTIPOEXISTENCIA = 1
+            AND e.CIDEJERCICIO = ISNULL(
+              (SELECT TOP 1 CIDEJERCICIO FROM dbo.admEjercicios WHERE CEJERCICIO = YEAR(GETDATE())),
+              (SELECT MAX(CIDEJERCICIO) FROM dbo.admEjercicios))
+            AND LTRIM(RTRIM(al.CCODIGOALMACEN)) NOT IN ('999', '99')
+        ), 0) END AS existencia
       FROM dbo.admProductos AS p
       LEFT JOIN dbo.admUnidadesMedidaPeso AS u
         ON u.CIDUNIDAD = CASE WHEN p.CIDUNIDADVENTA > 0
@@ -358,6 +383,7 @@ export class CatalogoService {
       tasaIva: money(row.tasaIva),
       precio: precio > 0 ? precio : null,
       listaPrecio: lista,
+      existencia: row.existencia == null ? null : Number(row.existencia),
     };
   }
 
@@ -602,6 +628,7 @@ type ProductoDetalleRow = {
   claveSat: string | null;
   tasaIva: number | string | null;
   precio: number | string | null;
+  existencia: number | string | null;
 };
 
 type FacturaRow = {

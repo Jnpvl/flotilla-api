@@ -70,6 +70,7 @@ BEGIN
     descripcion NVARCHAR(300) NOT NULL,
     unidad NVARCHAR(20) NOT NULL CONSTRAINT DF_cotizacion_lineas_unidad DEFAULT '',
     cantidad DECIMAL(18,2) NOT NULL,
+    tiempo_entrega NVARCHAR(120) NOT NULL CONSTRAINT DF_cotizacion_lineas_tiempo_entrega DEFAULT '',
     precio_unitario DECIMAL(18,2) NOT NULL,
     tasa_iva DECIMAL(5,2) NOT NULL,
     importe DECIMAL(18,2) NOT NULL,
@@ -78,5 +79,12 @@ BEGIN
   );
 
   CREATE INDEX IX_cotizacion_lineas_cotizacion ON dbo.cotizacion_lineas (cotizacion_id);
+END
+GO
+
+IF COL_LENGTH('dbo.cotizacion_lineas', 'tiempo_entrega') IS NULL
+BEGIN
+  ALTER TABLE dbo.cotizacion_lineas ADD
+    tiempo_entrega NVARCHAR(120) NOT NULL CONSTRAINT DF_cotizacion_lineas_tiempo_entrega DEFAULT '';
 END
 GO

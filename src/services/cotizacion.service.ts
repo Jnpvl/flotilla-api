@@ -53,6 +53,7 @@ type LineaNormalizada = {
   descripcion: string;
   unidad: string;
   cantidad: number;
+  tiempoEntrega: string;
   precioUnitario: number;
   tasaIva: TasaIvaCotizacion;
   importe: number;
@@ -112,6 +113,7 @@ function normalizeLineas(raw: unknown): LineaNormalizada[] {
       descripcion,
       unidad: text(l.unidad, 20),
       cantidad,
+      tiempoEntrega: text(l.tiempoEntrega, 120),
       precioUnitario,
       tasaIva: tasa,
       importe: round2(cantidad * precioUnitario),
@@ -461,6 +463,7 @@ export class CotizacionService {
         descripcion: l.descripcion,
         unidad: l.unidad,
         cantidad: l.cantidad,
+        tiempoEntrega: l.tiempoEntrega,
         precioUnitario: l.precioUnitario,
         tasaIva: l.tasaIva === 0 ? 0 : 16,
       })),
