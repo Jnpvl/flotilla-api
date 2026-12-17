@@ -278,6 +278,7 @@ export class PedidoComercialService {
         { status: 400 },
       );
     }
+    await this.assertNoSoloBackorder(pedido);
 
     const actorRol = ctx.actorRol;
     let backordersNuevos: BackorderLinea[] | null = null;
@@ -459,6 +460,20 @@ export class PedidoComercialService {
     return this.toPublic(saved, guardados.get(saved.id) ?? []);
   }
 
+
+  /** Pedido sin líneas y con backorder: se conserva como historial, sin editar ni borrar. */
+  private async assertNoSoloBackorder(pedido: PedidoComercial): Promise<void> {
+    if (parsePedidoDetalle(pedido.detalle).lineas.length > 0) return;
+    const map = await this.loadBackorders([pedido.id]);
+    if ((map.get(pedido.id) ?? []).length === 0) return;
+    throw Object.assign(
+      new Error(
+        "Este pedido quedó solo en backorder y no se puede modificar ni eliminar",
+      ),
+      { status: 400 },
+    );
+  }
+
   async remove(id: number): Promise<boolean> {
     const pedido = await this.repo.findOne({ where: { id } });
     if (!pedido) return false;
@@ -468,6 +483,7 @@ export class PedidoComercialService {
         { status: 400 },
       );
     }
+    await this.assertNoSoloBackorder(pedido);
     const result = await this.repo.delete(id);
     return (result.affected ?? 0) > 0;
   }
