@@ -39,6 +39,13 @@ function isPrefacturaStatus(estatus: PedidoComercialEstatus): boolean {
   );
 }
 
+/** Estatus que apartan existencia hasta que Contpaq la descuenta al facturar. */
+const ESTATUS_APARTAN = [
+  PedidoComercialEstatus.CAPTURADO,
+  PedidoComercialEstatus.PREFACTURADO,
+  PedidoComercialEstatus.EN_FACTURACION,
+];
+
 /** Solo se recorta mientras el pedido no llega a facturación. */
 function validaExistencia(estatus: PedidoComercialEstatus): boolean {
   return (
@@ -206,7 +213,12 @@ export class PedidoComercialService {
 
     let backorders: BackorderLinea[] | null = null;
     if (detalle && validaExistencia(estatus)) {
-      const validado = await this.validarExistencias(detalle, null, new Map());
+      const validado = await this.validarExistencias(
+        detalle,
+        null,
+        new Map(),
+        null,
+      );
       if (validado) {
         detalle = validado.detalle.trim()
           ? validado.detalle.slice(0, DETALLE_MAX_LEN)
@@ -335,6 +347,7 @@ export class PedidoComercialService {
             nuevo,
             prevDetalle,
             prevNegadas,
+            pedido.id,
           );
           if (validado) {
             nuevo = validado.detalle.trim()
@@ -489,14 +502,20 @@ export class PedidoComercialService {
     detalle: string,
     prevDetalle: string | null,
     prevNegadas: ReadonlyMap<string, number>,
+    pedidoId: number | null,
   ): Promise<{ detalle: string; backorders: BackorderLinea[] } | null> {
     const codigos = parsePedidoDetalle(detalle).lineas.map((l) => l.codigo);
     if (codigos.length === 0) return null;
     try {
       const raw = await this.catalogo.getExistencias(codigos);
+      const apartado = await this.cantidadesApartadas(pedidoId);
       const existencias = new Map<string, number | null>();
       for (const [codigo, existencia] of raw) {
-        existencias.set(codigo.toLowerCase(), existencia);
+        const key = codigo.toLowerCase();
+        existencias.set(
+          key,
+          existencia == null ? null : existencia - (apartado.get(key) ?? 0),
+        );
       }
       return aplicarExistenciaADetalle(
         detalle,
@@ -511,6 +530,33 @@ export class PedidoComercialService {
       );
       return null;
     }
+  }
+
+  /**
+   * Piezas ya comprometidas en otros pedidos (capturado en adelante, sin facturar).
+   * Con surtido capturado cuenta lo surtido; si no, lo pedido.
+   */
+  private async cantidadesApartadas(
+    excluirPedidoId: number | null,
+  ): Promise<Map<string, number>> {
+    const qb = this.repo
+      .createQueryBuilder("p")
+      .select(["p.id", "p.detalle"])
+      .where("p.estatus IN (:...estatus)", { estatus: ESTATUS_APARTAN });
+    if (excluirPedidoId != null) {
+      qb.andWhere("p.id <> :excluir", { excluir: excluirPedidoId });
+    }
+    const apartado = new Map<string, number>();
+    for (const row of await qb.getMany()) {
+      for (const l of parsePedidoDetalle(row.detalle).lineas) {
+        const key = l.codigo.toLowerCase();
+        apartado.set(
+          key,
+          (apartado.get(key) ?? 0) + (l.cantidadSurtida ?? l.cantidad),
+        );
+      }
+    }
+    return apartado;
   }
 
   private async replaceBackorders(
