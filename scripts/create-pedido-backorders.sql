@@ -19,3 +19,11 @@ BEGIN
     ON dbo.pedido_comercial_backorders (pedido_id);
 END
 GO
+
+IF COL_LENGTH('dbo.pedido_comercial_backorders', 'disponible_at') IS NULL
+  ALTER TABLE dbo.pedido_comercial_backorders ADD disponible_at DATETIME2 NULL;
+GO
+
+IF COL_LENGTH('dbo.pedido_comercial_backorders', 'contactado_at') IS NULL
+  ALTER TABLE dbo.pedido_comercial_backorders ADD contactado_at DATETIME2 NULL;
+GO

@@ -48,6 +48,7 @@ export interface PedidoComercialBackorderPublic {
 }
 
 export interface BackorderResumenItem {
+  id: number;
   pedidoId: number;
   clienteNombre: string;
   codigo: string;
@@ -56,6 +57,19 @@ export interface BackorderResumenItem {
   fechaPedido: string;
   /** Existencia actual en Contpaq; null si no se pudo consultar o no controla existencias. */
   existenciaActual: number | null;
+  /** Wall clock "YYYY-MM-DDTHH:mm:ss" en que el admin marcó producto disponible. */
+  disponibleAt: string | null;
+  contactadoAt: string | null;
+}
+
+export interface BackorderAviso {
+  id: number;
+  pedidoId: number;
+  clienteNombre: string;
+  codigo: string;
+  nombre: string;
+  cantidadNegada: number;
+  disponibleAt: string;
 }
 
 export interface BackorderResumen {

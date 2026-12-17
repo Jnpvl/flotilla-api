@@ -52,6 +52,74 @@ export class PedidoComercialController {
     }
   };
 
+  backordersAvisos = async (
+    req: AuthedRequest,
+    res: Response,
+  ): Promise<void> => {
+    try {
+      if (!req.auth) {
+        res.status(401).json({ message: "No autorizado" });
+        return;
+      }
+      res.status(200).json(
+        await this.service.avisosBackorder({
+          id: req.auth.sub,
+          rol: req.auth.rol,
+        }),
+      );
+    } catch (error) {
+      this.handleError(res, error, "Error obteniendo avisos de backorder");
+    }
+  };
+
+  backorderDisponible = async (
+    req: AuthedRequest,
+    res: Response,
+  ): Promise<void> => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ message: "id inválido" });
+      return;
+    }
+    try {
+      const ok = await this.service.marcarBackorderDisponible(
+        id,
+        req.body?.disponible !== false,
+      );
+      if (!ok) {
+        res.status(404).json({ message: "Faltante no encontrado" });
+        return;
+      }
+      res.status(204).send();
+    } catch (error) {
+      this.handleError(res, error, "Error marcando faltante disponible");
+    }
+  };
+
+  backorderContactado = async (
+    req: AuthedRequest,
+    res: Response,
+  ): Promise<void> => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0 || !req.auth) {
+      res.status(400).json({ message: "id inválido" });
+      return;
+    }
+    try {
+      const ok = await this.service.marcarBackorderContactado(id, {
+        id: req.auth.sub,
+        rol: req.auth.rol,
+      });
+      if (!ok) {
+        res.status(404).json({ message: "Faltante no encontrado" });
+        return;
+      }
+      res.status(204).send();
+    } catch (error) {
+      this.handleError(res, error, "Error marcando faltante contactado");
+    }
+  };
+
   getById = async (req: AuthedRequest, res: Response): Promise<void> => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {

@@ -47,4 +47,12 @@ export class PedidoComercialBackorder {
 
   @Column({ name: "created_at", type: "datetime2" })
   createdAt!: Date;
+
+  /** El admin marcó que ya hay producto para avisar al cliente. */
+  @Column({ name: "disponible_at", type: "datetime2", nullable: true })
+  disponibleAt!: Date | null;
+
+  /** El vendedor ya contactó al cliente por este faltante. */
+  @Column({ name: "contactado_at", type: "datetime2", nullable: true })
+  contactadoAt!: Date | null;
 }

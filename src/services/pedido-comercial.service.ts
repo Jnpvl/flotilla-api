@@ -4,6 +4,7 @@ import { RolUsuario } from "../constants/rol.enum.js";
 import { PedidoComercial } from "../entities/pedido-comercial.entity.js";
 import { PedidoComercialBackorder } from "../entities/pedido-comercial-backorder.entity.js";
 import type {
+  BackorderAviso,
   BackorderResumen,
   CreatePedidoComercialDto,
   PedidoComercialBackorderPublic,
@@ -565,23 +566,124 @@ export class PedidoComercialService {
     now: Date,
   ): Promise<void> {
     await AppDataSource.transaction(async (manager) => {
-      await manager.delete(PedidoComercialBackorder, { pedidoId });
-      if (items.length === 0) return;
-      await manager.save(
-        PedidoComercialBackorder,
-        items.map((b) =>
-          manager.create(PedidoComercialBackorder, {
-            pedidoId,
-            codigo: b.codigo.slice(0, 40),
-            nombre: b.nombre.slice(0, 300),
-            cantidadSolicitada: b.cantidadSolicitada,
-            cantidadNegada: b.cantidadNegada,
-            existencia: b.existencia,
-            createdAt: now,
-          }),
-        ),
-      );
+      const previos = await manager.find(PedidoComercialBackorder, {
+        where: { pedidoId },
+      });
+      const clave = (codigo: string) => codigo.trim().toLowerCase();
+      const porCodigo = new Map(previos.map((p) => [clave(p.codigo), p]));
+      const vigentes = new Set(items.map((b) => clave(b.codigo)));
+
+      const obsoletos = previos.filter((p) => !vigentes.has(clave(p.codigo)));
+      if (obsoletos.length > 0) {
+        await manager.remove(PedidoComercialBackorder, obsoletos);
+      }
+
+      for (const b of items) {
+        const existente = porCodigo.get(clave(b.codigo));
+        const mismaCantidad = existente?.cantidadNegada === b.cantidadNegada;
+        const row =
+          existente ?? manager.create(PedidoComercialBackorder, { pedidoId });
+        row.codigo = b.codigo.slice(0, 40);
+        row.nombre = b.nombre.slice(0, 300);
+        row.cantidadSolicitada = b.cantidadSolicitada;
+        row.cantidadNegada = b.cantidadNegada;
+        row.existencia = b.existencia;
+        if (!existente) row.createdAt = now;
+        if (!mismaCantidad) {
+          row.disponibleAt = null;
+          row.contactadoAt = null;
+        } else {
+          row.disponibleAt ??= null;
+          row.contactadoAt ??= null;
+        }
+        await manager.save(PedidoComercialBackorder, row);
+      }
     });
+  }
+
+  private momento(value: Date | string | null | undefined): string | null {
+    if (!value) return null;
+    return value instanceof Date ? dbDateToWallClock(value) : String(value);
+  }
+
+  /** Admin marca (o desmarca) que ya hay producto para avisar al cliente. */
+  async marcarBackorderDisponible(
+    id: number,
+    disponible: boolean,
+  ): Promise<boolean> {
+    const row = await this.backorderRepo.findOne({ where: { id } });
+    if (!row) return false;
+    row.disponibleAt = disponible
+      ? wallClockToDbDate(getClientLocalWallClock())
+      : null;
+    row.contactadoAt = null;
+    await this.backorderRepo.save(row);
+    return true;
+  }
+
+  /** El vendedor (dueño del pedido) o el admin confirman que ya contactaron al cliente. */
+  async marcarBackorderContactado(
+    id: number,
+    actor: { id: number; rol: string },
+  ): Promise<boolean> {
+    const row = await this.backorderRepo.findOne({ where: { id } });
+    if (!row) return false;
+    const pedido = await this.repo.findOne({ where: { id: row.pedidoId } });
+    if (!pedido) return false;
+    if (actor.rol !== RolUsuario.ADMIN && pedido.vendedorId !== actor.id) {
+      throw Object.assign(new Error("No puedes modificar este aviso"), {
+        status: 403,
+      });
+    }
+    if (!row.disponibleAt) {
+      throw Object.assign(new Error("Este faltante aún no está marcado como disponible"), {
+        status: 400,
+      });
+    }
+    row.contactadoAt = wallClockToDbDate(getClientLocalWallClock());
+    await this.backorderRepo.save(row);
+    return true;
+  }
+
+  /** Faltantes que el admin ya marcó como disponibles y aún no se avisan al cliente. */
+  async avisosBackorder(actor: {
+    id: number;
+    rol: string;
+  }): Promise<BackorderAviso[]> {
+    const qb = this.backorderRepo
+      .createQueryBuilder("b")
+      .innerJoin(PedidoComercial, "p", "p.id = b.pedidoId")
+      .select("b.id", "id")
+      .addSelect("b.pedidoId", "pedidoId")
+      .addSelect("p.clienteNombre", "clienteNombre")
+      .addSelect("b.codigo", "codigo")
+      .addSelect("b.nombre", "nombre")
+      .addSelect("b.cantidadNegada", "cantidadNegada")
+      .addSelect("b.disponibleAt", "disponibleAt")
+      .where("b.disponibleAt IS NOT NULL")
+      .andWhere("b.contactadoAt IS NULL")
+      .orderBy("b.disponibleAt", "DESC");
+    if (actor.rol !== RolUsuario.ADMIN) {
+      qb.andWhere("p.vendedorId = :vid", { vid: actor.id });
+    }
+    const rows = (await qb.getRawMany()) as {
+      id: number;
+      pedidoId: number;
+      clienteNombre: string;
+      codigo: string;
+      nombre: string;
+      cantidadNegada: number | string;
+      disponibleAt: Date | string;
+    }[];
+    return rows.map((r) => ({
+      id: Number(r.id),
+      pedidoId: Number(r.pedidoId),
+      clienteNombre: r.clienteNombre,
+      codigo: r.codigo,
+      nombre: r.nombre,
+      cantidadNegada: Number(r.cantidadNegada),
+      disponibleAt: this.momento(r.disponibleAt) ?? "",
+    }));
   }
 
   private async loadBackorders(
@@ -620,6 +722,8 @@ export class PedidoComercialService {
       .createQueryBuilder("b")
       .innerJoin(PedidoComercial, "p", "p.id = b.pedidoId")
       .select("b.id", "id")
+      .addSelect("b.disponibleAt", "disponibleAt")
+      .addSelect("b.contactadoAt", "contactadoAt")
       .addSelect("b.codigo", "codigo")
       .addSelect("b.nombre", "nombre")
       .addSelect("b.cantidadNegada", "cantidadNegada")
@@ -637,6 +741,8 @@ export class PedidoComercialService {
       pedidoId: number;
       clienteNombre: string;
       fechaPedido: string;
+      disponibleAt: Date | string | null;
+      contactadoAt: Date | string | null;
     }[];
 
     let existencias = new Map<string, number | null>();
@@ -650,6 +756,9 @@ export class PedidoComercialService {
       dias,
       desde,
       items: rows.map((r) => ({
+        id: Number(r.id),
+        disponibleAt: this.momento(r.disponibleAt),
+        contactadoAt: this.momento(r.contactadoAt),
         pedidoId: Number(r.pedidoId),
         clienteNombre: r.clienteNombre,
         codigo: r.codigo,

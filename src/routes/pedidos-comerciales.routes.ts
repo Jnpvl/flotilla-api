@@ -14,6 +14,16 @@ pedidoComercialRouter.get(
   requireRoles(RolUsuario.ADMIN),
   controller.backordersResumen,
 );
+pedidoComercialRouter.get("/backorders/avisos", controller.backordersAvisos);
+pedidoComercialRouter.patch(
+  "/backorders/:id/disponible",
+  requireRoles(RolUsuario.ADMIN),
+  controller.backorderDisponible,
+);
+pedidoComercialRouter.patch(
+  "/backorders/:id/contactado",
+  controller.backorderContactado,
+);
 pedidoComercialRouter.get("/:id", controller.getById);
 pedidoComercialRouter.post("/", controller.create);
 pedidoComercialRouter.put("/:id", controller.update);
