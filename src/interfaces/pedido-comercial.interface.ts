@@ -48,12 +48,12 @@ export interface PedidoComercialBackorderPublic {
 }
 
 export interface BackorderResumenItem {
+  pedidoId: number;
+  clienteNombre: string;
   codigo: string;
   nombre: string;
   cantidadNegada: number;
-  pedidos: number;
-  /** Fecha (YYYY-MM-DD) del pedido más reciente con este faltante. */
-  ultimoPedido: string;
+  fechaPedido: string;
   /** Existencia actual en Contpaq; null si no se pudo consultar o no controla existencias. */
   existenciaActual: number | null;
 }

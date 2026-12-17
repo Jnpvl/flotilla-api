@@ -573,20 +573,24 @@ export class PedidoComercialService {
     const rows = (await this.backorderRepo
       .createQueryBuilder("b")
       .innerJoin(PedidoComercial, "p", "p.id = b.pedidoId")
-      .select("b.codigo", "codigo")
-      .addSelect("MAX(b.nombre)", "nombre")
-      .addSelect("SUM(b.cantidadNegada)", "cantidadNegada")
-      .addSelect("COUNT(DISTINCT b.pedidoId)", "pedidos")
-      .addSelect("MAX(p.fechaPedido)", "ultimoPedido")
+      .select("b.id", "id")
+      .addSelect("b.codigo", "codigo")
+      .addSelect("b.nombre", "nombre")
+      .addSelect("b.cantidadNegada", "cantidadNegada")
+      .addSelect("b.pedidoId", "pedidoId")
+      .addSelect("p.clienteNombre", "clienteNombre")
+      .addSelect("p.fechaPedido", "fechaPedido")
       .where("p.fechaPedido >= :desde", { desde })
-      .groupBy("b.codigo")
-      .orderBy("SUM(b.cantidadNegada)", "DESC")
+      .orderBy("p.fechaPedido", "DESC")
+      .addOrderBy("b.id", "DESC")
       .getRawMany()) as {
+      id: number;
       codigo: string;
       nombre: string;
       cantidadNegada: number | string;
-      pedidos: number | string;
-      ultimoPedido: string;
+      pedidoId: number;
+      clienteNombre: string;
+      fechaPedido: string;
     }[];
 
     let existencias = new Map<string, number | null>();
@@ -600,11 +604,12 @@ export class PedidoComercialService {
       dias,
       desde,
       items: rows.map((r) => ({
+        pedidoId: Number(r.pedidoId),
+        clienteNombre: r.clienteNombre,
         codigo: r.codigo,
         nombre: r.nombre,
         cantidadNegada: Number(r.cantidadNegada),
-        pedidos: Number(r.pedidos),
-        ultimoPedido: r.ultimoPedido,
+        fechaPedido: r.fechaPedido,
         existenciaActual: existencias.get(r.codigo.trim()) ?? null,
       })),
     };
