@@ -79,3 +79,14 @@ export async function requireAuth(
     res.status(500).json({ message: "Error interno del servidor" });
   }
 }
+
+/** Debe ir después de requireAuth: solo deja pasar a los roles indicados. */
+export function requireRoles(...roles: string[]) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!req.auth || !roles.includes(req.auth.rol)) {
+      res.status(403).json({ message: "No tienes permiso para esta acción" });
+      return;
+    }
+    next();
+  };
+}
