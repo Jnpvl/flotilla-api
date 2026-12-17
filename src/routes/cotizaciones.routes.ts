@@ -10,6 +10,7 @@ cotizacionRouter.use(requireAuth);
 cotizacionRouter.use(requireRoles(RolUsuario.ADMIN, RolUsuario.VENDEDOR));
 
 cotizacionRouter.get("/", controller.list);
+cotizacionRouter.get("/:id/pdf", controller.getPdf);
 cotizacionRouter.get("/:id", controller.getById);
 cotizacionRouter.post("/", controller.create);
 cotizacionRouter.put("/:id", controller.update);

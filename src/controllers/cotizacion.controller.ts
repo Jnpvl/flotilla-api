@@ -1,6 +1,7 @@
 import type { Response } from "express";
 import type { AuthedRequest } from "../middlewares/auth.middleware.js";
 import type { CotizacionActor, CotizacionListQuery } from "../interfaces/cotizacion.interface.js";
+import { buildCotizacionPdfBuffer } from "../services/cotizacion-pdf.service.js";
 import { CotizacionService } from "../services/cotizacion.service.js";
 
 type HttpError = Error & { status?: number };
@@ -42,6 +43,30 @@ export class CotizacionController {
       res.status(200).json(cotizacion);
     } catch (error) {
       this.handleError(res, error, "Error obteniendo cotización");
+    }
+  };
+
+  getPdf = async (req: AuthedRequest, res: Response): Promise<void> => {
+    const actor = this.actor(req, res);
+    const id = this.id(req, res);
+    if (!actor || !id) return;
+    try {
+      const cotizacion = await this.service.findById(actor, id);
+      if (!cotizacion) {
+        res.status(404).json({ message: "Cotización no encontrada" });
+        return;
+      }
+      const pdf = await buildCotizacionPdfBuffer(cotizacion);
+      const filename = `${cotizacion.folio || `cotizacion-${id}`}.pdf`;
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${filename}"`,
+      );
+      res.setHeader("Content-Length", String(pdf.length));
+      res.status(200).send(pdf);
+    } catch (error) {
+      this.handleError(res, error, "Error generando PDF de cotización");
     }
   };
 
