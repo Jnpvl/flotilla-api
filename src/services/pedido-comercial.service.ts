@@ -710,6 +710,49 @@ export class PedidoComercialService {
     return result;
   }
 
+  /**
+   * Existencia Contpaq (almacén 2) menos lo apartado en pedidos capturados/prefacturados.
+   * Si se edita un pedido, pásalo en excluirPedidoId para no restarse a sí mismo.
+   */
+  async existenciasDisponibles(
+    codigosRaw: unknown,
+    excluirPedidoIdRaw: unknown = null,
+  ): Promise<
+    { codigo: string; existencia: number | null; apartado: number; disponible: number | null }[]
+  > {
+    const codigos = (
+      Array.isArray(codigosRaw)
+        ? codigosRaw
+        : typeof codigosRaw === "string"
+          ? codigosRaw.split(",")
+          : []
+    )
+      .map((c) => String(c).trim())
+      .filter(Boolean);
+    if (codigos.length === 0) return [];
+    const excluir =
+      Number.isInteger(Number(excluirPedidoIdRaw)) && Number(excluirPedidoIdRaw) > 0
+        ? Number(excluirPedidoIdRaw)
+        : null;
+    const raw = await this.catalogo.getExistencias(codigos);
+    const apartado = await this.cantidadesApartadas(excluir);
+    return [...new Set(codigos)].map((codigo) => {
+      const key = codigo.toLowerCase();
+      const matched = [...raw.entries()].find(
+        ([c]) => c.trim().toLowerCase() === key,
+      );
+      const existencia = matched ? matched[1] : null;
+      const apt = apartado.get(key) ?? 0;
+      return {
+        codigo: matched?.[0]?.trim() ?? codigo,
+        existencia,
+        apartado: apt,
+        disponible:
+          existencia == null ? null : Math.max(0, Math.floor(existencia) - apt),
+      };
+    });
+  }
+
   /** Productos negados por falta de existencia, sumados entre pedidos de los últimos `dias`. */
   async resumenBackorders(diasRaw: unknown): Promise<BackorderResumen> {
     const dias = Math.min(365, Math.max(1, Math.floor(Number(diasRaw)) || 30));

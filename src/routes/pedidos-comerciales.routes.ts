@@ -10,6 +10,10 @@ pedidoComercialRouter.use(requireAuth);
 
 pedidoComercialRouter.get("/", controller.list);
 pedidoComercialRouter.get(
+  "/existencias-disponibles",
+  controller.existenciasDisponibles,
+);
+pedidoComercialRouter.get(
   "/backorders/resumen",
   requireRoles(RolUsuario.ADMIN),
   controller.backordersResumen,

@@ -41,6 +41,22 @@ export class PedidoComercialController {
     }
   };
 
+  existenciasDisponibles = async (
+    req: AuthedRequest,
+    res: Response,
+  ): Promise<void> => {
+    try {
+      res.status(200).json(
+        await this.service.existenciasDisponibles(
+          req.query.codigos,
+          req.query.excluirPedidoId,
+        ),
+      );
+    } catch (error) {
+      this.handleError(res, error, "Error consultando existencias disponibles");
+    }
+  };
+
   backordersResumen = async (
     req: AuthedRequest,
     res: Response,
