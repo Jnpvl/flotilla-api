@@ -73,7 +73,7 @@ export type CatalogProductoDetalle = {
   precio: number | null;
   listaPrecio: number;
   /**
-   * Existencia actual del almacén 2 (código Contpaq "2") en el ejercicio vigente.
+   * Existencia vendible: capas almacén 2 menos |saldo inicial consignación 999|.
    * null si el producto no controla existencias.
    */
   existencia: number | null;
@@ -84,29 +84,30 @@ function clampLimit(limit: number): number {
 }
 
 /**
- * Existencia actual (almacén Contpaq "2", ejercicio vigente) del producto con
- * alias `p`. NULL si el producto no controla existencias.
+ * Existencia vendible del producto con alias `p`:
+ * capas (almacén Contpaq "2") − ABS(saldo inicial almacén "999" consignación).
+ * NULL si el producto no controla existencias.
  */
-const EXISTENCIA_SQL = `CASE WHEN (p.CCONTROLEXISTENCIA & 1) = 1 THEN ISNULL((
-          SELECT SUM(
-            e.CENTRADASINICIALES - e.CSALIDASINICIALES
-            + e.CENTRADASPERIODO1 + e.CENTRADASPERIODO2 + e.CENTRADASPERIODO3
-            + e.CENTRADASPERIODO4 + e.CENTRADASPERIODO5 + e.CENTRADASPERIODO6
-            + e.CENTRADASPERIODO7 + e.CENTRADASPERIODO8 + e.CENTRADASPERIODO9
-            + e.CENTRADASPERIODO10 + e.CENTRADASPERIODO11 + e.CENTRADASPERIODO12
-            - e.CSALIDASPERIODO1 - e.CSALIDASPERIODO2 - e.CSALIDASPERIODO3
-            - e.CSALIDASPERIODO4 - e.CSALIDASPERIODO5 - e.CSALIDASPERIODO6
-            - e.CSALIDASPERIODO7 - e.CSALIDASPERIODO8 - e.CSALIDASPERIODO9
-            - e.CSALIDASPERIODO10 - e.CSALIDASPERIODO11 - e.CSALIDASPERIODO12)
-          FROM dbo.admExistenciaCosto AS e
-          INNER JOIN dbo.admAlmacenes AS al ON al.CIDALMACEN = e.CIDALMACEN
-          WHERE e.CIDPRODUCTO = p.CIDPRODUCTO
-            AND e.CTIPOEXISTENCIA = 1
-            AND e.CIDEJERCICIO = ISNULL(
-              (SELECT TOP 1 CIDEJERCICIO FROM dbo.admEjercicios WHERE CEJERCICIO = YEAR(GETDATE())),
-              (SELECT MAX(CIDEJERCICIO) FROM dbo.admEjercicios))
-            AND LTRIM(RTRIM(al.CCODIGOALMACEN)) = '2'
-        ), 0) END`;
+const EXISTENCIA_SQL = `CASE WHEN (p.CCONTROLEXISTENCIA & 1) = 1 THEN
+          ISNULL((
+            SELECT SUM(c.CEXISTENCIA)
+            FROM dbo.admCapasProducto AS c
+            INNER JOIN dbo.admAlmacenes AS al ON al.CIDALMACEN = c.CIDALMACEN
+            WHERE c.CIDPRODUCTO = p.CIDPRODUCTO
+              AND LTRIM(RTRIM(al.CCODIGOALMACEN)) = '2'
+          ), 0)
+          - ABS(ISNULL((
+            SELECT e.CENTRADASINICIALES - e.CSALIDASINICIALES
+            FROM dbo.admExistenciaCosto AS e
+            INNER JOIN dbo.admAlmacenes AS al ON al.CIDALMACEN = e.CIDALMACEN
+            WHERE e.CIDPRODUCTO = p.CIDPRODUCTO
+              AND e.CTIPOEXISTENCIA = 1
+              AND e.CIDEJERCICIO = ISNULL(
+                (SELECT TOP 1 CIDEJERCICIO FROM dbo.admEjercicios WHERE CEJERCICIO = YEAR(GETDATE())),
+                (SELECT MAX(CIDEJERCICIO) FROM dbo.admEjercicios))
+              AND LTRIM(RTRIM(al.CCODIGOALMACEN)) = '999'
+          ), 0))
+        END`
 
 export class CatalogoService {
   private ensureReady(): void {
@@ -328,9 +329,8 @@ export class CatalogoService {
   }
 
   /**
-   * Existencia (almacén 2) de varios productos por código. El valor es null si
-   * el producto no controla existencias; los códigos que no existen en Contpaq
-   * no aparecen en el resultado.
+   * Existencia vendible (capas alm. 2 − |consignación 999|) por código.
+   * null si no controla existencias; códigos ausentes en Contpaq no aparecen.
    */
   async getExistencias(codigos: string[]): Promise<Map<string, number | null>> {
     this.ensureReady();
