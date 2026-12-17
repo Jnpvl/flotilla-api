@@ -273,13 +273,6 @@ export class CotizacionService {
     return updated ? this.toPublic(updated) : null;
   }
 
-  async remove(actor: CotizacionActor, id: number): Promise<boolean> {
-    const current = await this.loadFor(actor, id);
-    if (!current) return false;
-    await this.repo.delete(id);
-    return true;
-  }
-
   /** Cotización con líneas; null si no existe o el vendedor no es el dueño. */
   private async loadFor(actor: CotizacionActor, id: number): Promise<Cotizacion | null> {
     const cotizacion = await this.repo.findOne({

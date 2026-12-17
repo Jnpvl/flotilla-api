@@ -71,22 +71,6 @@ export class CotizacionController {
     }
   };
 
-  remove = async (req: AuthedRequest, res: Response): Promise<void> => {
-    const actor = this.actor(req, res);
-    const id = this.id(req, res);
-    if (!actor || !id) return;
-    try {
-      const deleted = await this.service.remove(actor, id);
-      if (!deleted) {
-        res.status(404).json({ message: "Cotización no encontrada" });
-        return;
-      }
-      res.status(204).send();
-    } catch (error) {
-      this.handleError(res, error, "Error eliminando cotización");
-    }
-  };
-
   private actor(req: AuthedRequest, res: Response): CotizacionActor | null {
     if (!req.auth) {
       res.status(401).json({ message: "No autorizado" });

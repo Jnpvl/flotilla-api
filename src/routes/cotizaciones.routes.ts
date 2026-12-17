@@ -13,6 +13,5 @@ cotizacionRouter.get("/", controller.list);
 cotizacionRouter.get("/:id", controller.getById);
 cotizacionRouter.post("/", controller.create);
 cotizacionRouter.put("/:id", controller.update);
-cotizacionRouter.delete("/:id", controller.remove);
 
 export default cotizacionRouter;
