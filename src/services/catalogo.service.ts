@@ -83,6 +83,31 @@ function clampLimit(limit: number): number {
   return Math.min(Math.max(Number(limit) || 8, 1), 50);
 }
 
+/**
+ * Existencia actual (almacén Contpaq "2", ejercicio vigente) del producto con
+ * alias `p`. NULL si el producto no controla existencias.
+ */
+const EXISTENCIA_SQL = `CASE WHEN (p.CCONTROLEXISTENCIA & 1) = 1 THEN ISNULL((
+          SELECT SUM(
+            e.CENTRADASINICIALES - e.CSALIDASINICIALES
+            + e.CENTRADASPERIODO1 + e.CENTRADASPERIODO2 + e.CENTRADASPERIODO3
+            + e.CENTRADASPERIODO4 + e.CENTRADASPERIODO5 + e.CENTRADASPERIODO6
+            + e.CENTRADASPERIODO7 + e.CENTRADASPERIODO8 + e.CENTRADASPERIODO9
+            + e.CENTRADASPERIODO10 + e.CENTRADASPERIODO11 + e.CENTRADASPERIODO12
+            - e.CSALIDASPERIODO1 - e.CSALIDASPERIODO2 - e.CSALIDASPERIODO3
+            - e.CSALIDASPERIODO4 - e.CSALIDASPERIODO5 - e.CSALIDASPERIODO6
+            - e.CSALIDASPERIODO7 - e.CSALIDASPERIODO8 - e.CSALIDASPERIODO9
+            - e.CSALIDASPERIODO10 - e.CSALIDASPERIODO11 - e.CSALIDASPERIODO12)
+          FROM dbo.admExistenciaCosto AS e
+          INNER JOIN dbo.admAlmacenes AS al ON al.CIDALMACEN = e.CIDALMACEN
+          WHERE e.CIDPRODUCTO = p.CIDPRODUCTO
+            AND e.CTIPOEXISTENCIA = 1
+            AND e.CIDEJERCICIO = ISNULL(
+              (SELECT TOP 1 CIDEJERCICIO FROM dbo.admEjercicios WHERE CEJERCICIO = YEAR(GETDATE())),
+              (SELECT MAX(CIDEJERCICIO) FROM dbo.admEjercicios))
+            AND LTRIM(RTRIM(al.CCODIGOALMACEN)) = '2'
+        ), 0) END`;
+
 export class CatalogoService {
   private ensureReady(): void {
     if (!CatalogDataSource?.isInitialized) {
@@ -303,6 +328,39 @@ export class CatalogoService {
   }
 
   /**
+   * Existencia (almacén 2) de varios productos por código. El valor es null si
+   * el producto no controla existencias; los códigos que no existen en Contpaq
+   * no aparecen en el resultado.
+   */
+  async getExistencias(codigos: string[]): Promise<Map<string, number | null>> {
+    this.ensureReady();
+    const unique = [...new Set(codigos.map((c) => c.trim()).filter(Boolean))];
+    const result = new Map<string, number | null>();
+    for (let i = 0; i < unique.length; i += 200) {
+      const chunk = unique.slice(i, i + 200);
+      const placeholders = chunk.map((_, idx) => `@${idx}`).join(", ");
+      const rows = (await CatalogDataSource!.query(
+        `
+        SELECT
+          LTRIM(RTRIM(p.CCODIGOPRODUCTO)) AS codigo,
+          ${EXISTENCIA_SQL} AS existencia
+        FROM dbo.admProductos AS p
+        WHERE p.CSTATUSPRODUCTO = 1
+          AND LTRIM(RTRIM(p.CCODIGOPRODUCTO)) IN (${placeholders})
+        `,
+        chunk,
+      )) as { codigo: string; existencia: number | string | null }[];
+      for (const row of rows) {
+        result.set(
+          text(row.codigo),
+          row.existencia == null ? null : Number(row.existencia),
+        );
+      }
+    }
+    return result;
+  }
+
+  /**
    * Ficha de un producto activo Contpaq con el precio de la lista indicada
    * (1–10). Sin transformar: no se asume si incluye IVA.
    */
@@ -335,26 +393,7 @@ export class CatalogoService {
           WHEN 7 THEN p.CPRECIO7 WHEN 8 THEN p.CPRECIO8 WHEN 9 THEN p.CPRECIO9
           ELSE p.CPRECIO10
         END AS precio,
-        CASE WHEN (p.CCONTROLEXISTENCIA & 1) = 1 THEN ISNULL((
-          SELECT SUM(
-            e.CENTRADASINICIALES - e.CSALIDASINICIALES
-            + e.CENTRADASPERIODO1 + e.CENTRADASPERIODO2 + e.CENTRADASPERIODO3
-            + e.CENTRADASPERIODO4 + e.CENTRADASPERIODO5 + e.CENTRADASPERIODO6
-            + e.CENTRADASPERIODO7 + e.CENTRADASPERIODO8 + e.CENTRADASPERIODO9
-            + e.CENTRADASPERIODO10 + e.CENTRADASPERIODO11 + e.CENTRADASPERIODO12
-            - e.CSALIDASPERIODO1 - e.CSALIDASPERIODO2 - e.CSALIDASPERIODO3
-            - e.CSALIDASPERIODO4 - e.CSALIDASPERIODO5 - e.CSALIDASPERIODO6
-            - e.CSALIDASPERIODO7 - e.CSALIDASPERIODO8 - e.CSALIDASPERIODO9
-            - e.CSALIDASPERIODO10 - e.CSALIDASPERIODO11 - e.CSALIDASPERIODO12)
-          FROM dbo.admExistenciaCosto AS e
-          INNER JOIN dbo.admAlmacenes AS al ON al.CIDALMACEN = e.CIDALMACEN
-          WHERE e.CIDPRODUCTO = p.CIDPRODUCTO
-            AND e.CTIPOEXISTENCIA = 1
-            AND e.CIDEJERCICIO = ISNULL(
-              (SELECT TOP 1 CIDEJERCICIO FROM dbo.admEjercicios WHERE CEJERCICIO = YEAR(GETDATE())),
-              (SELECT MAX(CIDEJERCICIO) FROM dbo.admEjercicios))
-            AND LTRIM(RTRIM(al.CCODIGOALMACEN)) = '2'
-        ), 0) END AS existencia
+        ${EXISTENCIA_SQL} AS existencia
       FROM dbo.admProductos AS p
       LEFT JOIN dbo.admUnidadesMedidaPeso AS u
         ON u.CIDUNIDAD = CASE WHEN p.CIDUNIDADVENTA > 0

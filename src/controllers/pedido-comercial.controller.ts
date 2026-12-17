@@ -41,6 +41,17 @@ export class PedidoComercialController {
     }
   };
 
+  backordersResumen = async (
+    req: AuthedRequest,
+    res: Response,
+  ): Promise<void> => {
+    try {
+      res.status(200).json(await this.service.resumenBackorders(req.query.dias));
+    } catch (error) {
+      this.handleError(res, error, "Error obteniendo resumen de backorders");
+    }
+  };
+
   getById = async (req: AuthedRequest, res: Response): Promise<void> => {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {

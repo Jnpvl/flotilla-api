@@ -2,8 +2,11 @@ import { AppDataSource } from "../config/database.js";
 import { PedidoComercialEstatus } from "../constants/pedido-comercial-estatus.enum.js";
 import { RolUsuario } from "../constants/rol.enum.js";
 import { PedidoComercial } from "../entities/pedido-comercial.entity.js";
+import { PedidoComercialBackorder } from "../entities/pedido-comercial-backorder.entity.js";
 import type {
+  BackorderResumen,
   CreatePedidoComercialDto,
+  PedidoComercialBackorderPublic,
   PedidoComercialListQuery,
   PedidoComercialListResult,
   PedidoComercialPublic,
@@ -11,9 +14,12 @@ import type {
   UpdatePedidoComercialDto,
 } from "../interfaces/pedido-comercial.interface.js";
 import {
+  type BackorderLinea,
+  aplicarExistenciaADetalle,
   applySurtidoOntoDetalle,
   DETALLE_MAX_LEN,
   detalleProductFingerprint,
+  parsePedidoDetalle,
   stripSurtidoFromDetalle,
 } from "../utils/pedido-comercial-detalle.js";
 import { getClientLocalWallClock } from "../utils/client-time-context.js";
@@ -33,6 +39,14 @@ function isPrefacturaStatus(estatus: PedidoComercialEstatus): boolean {
   );
 }
 
+/** Solo se recorta mientras el pedido no llega a facturación. */
+function validaExistencia(estatus: PedidoComercialEstatus): boolean {
+  return (
+    estatus === PedidoComercialEstatus.BORRADOR ||
+    estatus === PedidoComercialEstatus.CAPTURADO
+  );
+}
+
 function normalizeClienteCodigo(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim().slice(0, 40);
@@ -41,6 +55,9 @@ function normalizeClienteCodigo(value: unknown): string | null {
 
 export class PedidoComercialService {
   private readonly repo = AppDataSource.getRepository(PedidoComercial);
+  private readonly backorderRepo = AppDataSource.getRepository(
+    PedidoComercialBackorder,
+  );
   private readonly catalogo = new CatalogoService();
 
   /** Usa el código enviado o lo resuelve en Contpaq por nombre exacto. */
@@ -133,8 +150,9 @@ export class PedidoComercialService {
     const enriched = await Promise.all(
       items.map((p) => this.backfillClienteCodigo(p)),
     );
+    const backorders = await this.loadBackorders(enriched.map((p) => p.id));
     return {
-      items: enriched.map((p) => this.toPublic(p)),
+      items: enriched.map((p) => this.toPublic(p, backorders.get(p.id) ?? [])),
       total,
       page,
       pageSize,
@@ -148,7 +166,11 @@ export class PedidoComercialService {
       relations: { vendedor: true },
     });
     if (!pedido) return null;
-    return this.toPublic(await this.backfillClienteCodigo(pedido));
+    const backorders = await this.loadBackorders([pedido.id]);
+    return this.toPublic(
+      await this.backfillClienteCodigo(pedido),
+      backorders.get(pedido.id) ?? [],
+    );
   }
 
   async create(dto: CreatePedidoComercialDto): Promise<PedidoComercialPublic> {
@@ -177,10 +199,21 @@ export class PedidoComercialService {
       estatus = dto.estatus;
     }
 
-    const detalle =
+    let detalle =
       typeof dto.detalle === "string" && dto.detalle.trim()
         ? dto.detalle.trim().slice(0, DETALLE_MAX_LEN)
         : null;
+
+    let backorders: BackorderLinea[] | null = null;
+    if (detalle && validaExistencia(estatus)) {
+      const validado = await this.validarExistencias(detalle, null, new Map());
+      if (validado) {
+        detalle = validado.detalle.trim()
+          ? validado.detalle.slice(0, DETALLE_MAX_LEN)
+          : null;
+        backorders = validado.backorders;
+      }
+    }
 
     const now = wallClockToDbDate(getClientLocalWallClock());
     const clienteCodigo = await this.resolveClienteCodigo(
@@ -205,11 +238,13 @@ export class PedidoComercialService {
     this.applyStatusTimestamps(pedido, estatus, now);
 
     const saved = await this.repo.save(pedido);
+    if (backorders) await this.replaceBackorders(saved.id, backorders, now);
     const full = await this.repo.findOne({
       where: { id: saved.id },
       relations: { vendedor: true },
     });
-    return this.toPublic(full ?? saved);
+    const guardados = await this.loadBackorders([saved.id]);
+    return this.toPublic(full ?? saved, guardados.get(saved.id) ?? []);
   }
 
   async update(
@@ -231,6 +266,7 @@ export class PedidoComercialService {
     }
 
     const actorRol = ctx.actorRol;
+    let backordersNuevos: BackorderLinea[] | null = null;
     const wasPrefactura = isPrefacturaStatus(pedido.estatus);
     const prevDetalle = pedido.detalle;
 
@@ -282,10 +318,34 @@ export class PedidoComercialService {
         // El pedido del vendedor manda: solo se aplica surtido
         pedido.detalle = applySurtidoOntoDetalle(prevDetalle, dto.detalle);
       } else {
-        pedido.detalle =
+        let nuevo =
           typeof dto.detalle === "string" && dto.detalle.trim()
             ? dto.detalle.trim().slice(0, DETALLE_MAX_LEN)
             : null;
+        const estatusResultante = dto.estatus ?? pedido.estatus;
+        if (nuevo && validaExistencia(estatusResultante)) {
+          const prev = await this.loadBackorders([pedido.id]);
+          const prevNegadas = new Map(
+            (prev.get(pedido.id) ?? []).map((b) => [
+              b.codigo.toLowerCase(),
+              b.cantidadNegada,
+            ]),
+          );
+          const validado = await this.validarExistencias(
+            nuevo,
+            prevDetalle,
+            prevNegadas,
+          );
+          if (validado) {
+            nuevo = validado.detalle.trim()
+              ? validado.detalle.slice(0, DETALLE_MAX_LEN)
+              : null;
+            backordersNuevos = validado.backorders;
+          }
+        } else if (!nuevo && validaExistencia(estatusResultante)) {
+          backordersNuevos = [];
+        }
+        pedido.detalle = nuevo;
       }
     }
 
@@ -369,7 +429,11 @@ export class PedidoComercialService {
 
     pedido.updatedAt = now;
     const saved = await this.repo.save(pedido);
-    return this.toPublic(saved);
+    if (backordersNuevos) {
+      await this.replaceBackorders(saved.id, backordersNuevos, now);
+    }
+    const guardados = await this.loadBackorders([saved.id]);
+    return this.toPublic(saved, guardados.get(saved.id) ?? []);
   }
 
   async remove(id: number): Promise<boolean> {
@@ -417,8 +481,141 @@ export class PedidoComercialService {
     }
   }
 
-  private toPublic(pedido: PedidoComercial): PedidoComercialPublic {
+  /**
+   * Recorta el detalle a la existencia (almacén 2 de Contpaq). Si Contpaq no
+   * responde no se bloquea el guardado: devuelve null y el pedido queda como llegó.
+   */
+  private async validarExistencias(
+    detalle: string,
+    prevDetalle: string | null,
+    prevNegadas: ReadonlyMap<string, number>,
+  ): Promise<{ detalle: string; backorders: BackorderLinea[] } | null> {
+    const codigos = parsePedidoDetalle(detalle).lineas.map((l) => l.codigo);
+    if (codigos.length === 0) return null;
+    try {
+      const raw = await this.catalogo.getExistencias(codigos);
+      const existencias = new Map<string, number | null>();
+      for (const [codigo, existencia] of raw) {
+        existencias.set(codigo.toLowerCase(), existencia);
+      }
+      return aplicarExistenciaADetalle(
+        detalle,
+        prevDetalle,
+        prevNegadas,
+        existencias,
+      );
+    } catch (error) {
+      console.error(
+        "No se pudo validar existencias en Contpaq; se guarda sin recortar:",
+        error,
+      );
+      return null;
+    }
+  }
+
+  private async replaceBackorders(
+    pedidoId: number,
+    items: BackorderLinea[],
+    now: Date,
+  ): Promise<void> {
+    await AppDataSource.transaction(async (manager) => {
+      await manager.delete(PedidoComercialBackorder, { pedidoId });
+      if (items.length === 0) return;
+      await manager.save(
+        PedidoComercialBackorder,
+        items.map((b) =>
+          manager.create(PedidoComercialBackorder, {
+            pedidoId,
+            codigo: b.codigo.slice(0, 40),
+            nombre: b.nombre.slice(0, 300),
+            cantidadSolicitada: b.cantidadSolicitada,
+            cantidadNegada: b.cantidadNegada,
+            existencia: b.existencia,
+            createdAt: now,
+          }),
+        ),
+      );
+    });
+  }
+
+  private async loadBackorders(
+    pedidoIds: number[],
+  ): Promise<Map<number, PedidoComercialBackorderPublic[]>> {
+    const result = new Map<number, PedidoComercialBackorderPublic[]>();
+    if (pedidoIds.length === 0) return result;
+    const rows = await this.backorderRepo
+      .createQueryBuilder("b")
+      .where("b.pedidoId IN (:...ids)", { ids: pedidoIds })
+      .orderBy("b.id", "ASC")
+      .getMany();
+    for (const row of rows) {
+      const list = result.get(row.pedidoId) ?? [];
+      list.push({
+        codigo: row.codigo,
+        nombre: row.nombre,
+        cantidadSolicitada: row.cantidadSolicitada,
+        cantidadNegada: row.cantidadNegada,
+        existencia: row.existencia,
+      });
+      result.set(row.pedidoId, list);
+    }
+    return result;
+  }
+
+  /** Productos negados por falta de existencia, sumados entre pedidos de los últimos `dias`. */
+  async resumenBackorders(diasRaw: unknown): Promise<BackorderResumen> {
+    const dias = Math.min(365, Math.max(1, Math.floor(Number(diasRaw)) || 30));
+    const hoy = getClientLocalWallClock().slice(0, 10);
+    const limite = new Date(`${hoy}T00:00:00Z`);
+    limite.setUTCDate(limite.getUTCDate() - dias);
+    const desde = limite.toISOString().slice(0, 10);
+
+    const rows = (await this.backorderRepo
+      .createQueryBuilder("b")
+      .innerJoin(PedidoComercial, "p", "p.id = b.pedidoId")
+      .select("b.codigo", "codigo")
+      .addSelect("MAX(b.nombre)", "nombre")
+      .addSelect("SUM(b.cantidadNegada)", "cantidadNegada")
+      .addSelect("COUNT(DISTINCT b.pedidoId)", "pedidos")
+      .addSelect("MAX(p.fechaPedido)", "ultimoPedido")
+      .where("p.fechaPedido >= :desde", { desde })
+      .groupBy("b.codigo")
+      .orderBy("SUM(b.cantidadNegada)", "DESC")
+      .getRawMany()) as {
+      codigo: string;
+      nombre: string;
+      cantidadNegada: number | string;
+      pedidos: number | string;
+      ultimoPedido: string;
+    }[];
+
+    let existencias = new Map<string, number | null>();
+    try {
+      existencias = await this.catalogo.getExistencias(rows.map((r) => r.codigo));
+    } catch (error) {
+      console.error("No se pudo consultar existencias para el resumen:", error);
+    }
+
     return {
+      dias,
+      desde,
+      items: rows.map((r) => ({
+        codigo: r.codigo,
+        nombre: r.nombre,
+        cantidadNegada: Number(r.cantidadNegada),
+        pedidos: Number(r.pedidos),
+        ultimoPedido: r.ultimoPedido,
+        existenciaActual: existencias.get(r.codigo.trim()) ?? null,
+      })),
+    };
+  }
+
+  private toPublic(
+    pedido: PedidoComercial,
+    backorders: PedidoComercialBackorderPublic[] = [],
+  ): PedidoComercialPublic {
+    return {
+      backorders,
       id: pedido.id,
       clienteNombre: pedido.clienteNombre,
       clienteCodigo: pedido.clienteCodigo?.trim() || null,
